@@ -33,5 +33,10 @@ $HOME/.local/share/omarchy-custom/backups
 # Container and VM storage
 $HOME/.local/share/containers
 $HOME/.local/share/libvirt/images
+# The Claude desktop app's VM (two ~10 GiB disk images, one rewritten while
+# it runs) and the Claude Code binaries it downloads for it (#74). macOS and
+# Windows already skip these under ~/Library and AppData.
+$HOME/.config/Claude/vm_bundles
+$HOME/.config/Claude/claude-code-vm
 $HOME/.docker
 $HOME/snap
