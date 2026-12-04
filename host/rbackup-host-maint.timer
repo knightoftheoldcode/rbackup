@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly rbackup host-mode maintenance
+
+[Timer]
+OnCalendar=Sun 03:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

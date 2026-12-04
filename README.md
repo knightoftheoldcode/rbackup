@@ -20,6 +20,7 @@ bin/rbackup-setup       one-time / idempotent setup for an install (macOS and Li
 completions/            tab completion: rbackup.bash (bash), _rbackup (zsh), installed by rbackup-setup
 config/*.toml.tmpl      resticprofile config, rendered per machine by rbackup-setup
 excludes/*.txt          restic exclude files: common.txt plus one per OS
+host/                   host mode: root backups of a server's own config (Proxmox VE first); see host/README.md
 ```
 
 ## Setting up an install
