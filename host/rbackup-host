@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# rbackup-host: root restic backup of a Proxmox host's config to B2.
+# Covers /etc (including /etc/pve as plain files), a consistent dump of the
+# Proxmox cluster database, a few inventory files, and /root.
+# Guests are out of scope (vzdump or Proxmox Backup Server, separately).
+#
+# Usage: rbackup-host init|backup|maint|restore-test|snapshots
+# Config: /etc/rbackup-host/env (root, 600). See env.example.
+# Optional: /etc/rbackup-host/excludes, one restic exclude pattern per line
+# (large files you can download again, such as cloud images).
+set -euo pipefail
+
+CONF=/etc/rbackup-host/env
+EXCLUDES=/etc/rbackup-host/excludes
+STAGE=/var/backups/rbackup-host
+[[ $EUID -eq 0 ]] || { echo "rbackup-host: run as root" >&2; exit 1; }
+[[ -r $CONF ]] || { echo "rbackup-host: missing $CONF" >&2; exit 1; }
+set -a
+# shellcheck source=/dev/null
+. "$CONF"
+set +a
+: "${RESTIC_REPOSITORY:?}" "${RESTIC_PASSWORD_FILE:?}" "${INSTALL_ID:?}"
+: "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}"
+
+ping() { # ping <suffix>: healthchecks.io start, success (""), or exit code
+  [[ -n ${HEALTHCHECK_URL:-} ]] || return 0
+  curl -fsS -m 10 --retry 3 -o /dev/null "${HEALTHCHECK_URL%/}${1:+/$1}" || true
+}
+
+stage() {
+  install -d -m 700 "$STAGE"
+  # /etc/pve is a FUSE view of this SQLite file; .backup gives a consistent copy.
+  sqlite3 /var/lib/pve-cluster/config.db ".backup '$STAGE/config.db'"
+  [[ $(sqlite3 "$STAGE/config.db" 'PRAGMA quick_check;' 2>&1) == ok ]] \
+    || { echo "rbackup-host: config.db dump failed quick_check" >&2; return 1; }
+  # Inventory for rebuilds: nice to have, so a missing tool never fails the run.
+  local cmd out
+  for out in pveversion dpkg-selections apt-manual qm-list pct-list lsblk ip-addr; do
+    case $out in
+      pveversion)      cmd="pveversion -v" ;;
+      dpkg-selections) cmd="dpkg --get-selections" ;;
+      apt-manual)      cmd="apt-mark showmanual" ;;
+      qm-list)         cmd="qm list" ;;
+      pct-list)        cmd="pct list" ;;
+      lsblk)           cmd="lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,UUID" ;;
+      ip-addr)         cmd="ip -br addr" ;;
+    esac
+    $cmd > "$STAGE/$out.txt" 2>&1 || echo "rbackup-host: warning: '$cmd' failed" >&2
+  done
+}
+
+backup() {
+  stage
+  local rc=0
+  local extra=()
+  [[ -r $EXCLUDES ]] && extra=(--exclude-file "$EXCLUDES")
+  restic backup --host "$INSTALL_ID" --tag host --exclude-caches \
+    --exclude /root/.cache "${extra[@]}" \
+    /etc /root "$STAGE" || rc=$?
+  # Exit 3 means some files couldn't be read; the snapshot still exists.
+  [[ $rc -eq 0 || $rc -eq 3 ]] || return "$rc"
+}
+
+maint() {
+  # Same retention as rbackup. With a no-delete B2 key, prune only hides
+  # files; the bucket's 30-day lifecycle rule does the real removal.
+  restic forget --host "$INSTALL_ID" --tag host --prune \
+    --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 100
+  restic check --read-data-subset=1G
+  restore_test
+}
+
+restore_test() {
+  local tmp rc=0 result=""
+  tmp=$(mktemp -d)
+  restic restore latest --host "$INSTALL_ID" --tag host \
+    --target "$tmp" --include "$STAGE/config.db" || rc=$?
+  [[ $rc -eq 0 ]] && result=$(sqlite3 "$tmp$STAGE/config.db" 'PRAGMA integrity_check;' 2>&1) || true
+  rm -rf "$tmp"
+  [[ $rc -eq 0 ]] || return "$rc"
+  [[ $result == ok ]] \
+    || { echo "rbackup-host: restored config.db failed integrity_check: $result" >&2; return 1; }
+  echo "rbackup-host: restore test ok"
+}
+
+run() { # run <fn>: wrap a job in healthcheck pings
+  ping start
+  # Subshell, not "$1" || rc=$?: errexit is ignored inside an || list,
+  # so a failed step would otherwise be skipped silently.
+  local rc
+  set +e; ( set -e; "$1" ); rc=$?; set -e
+  if [[ $rc -eq 0 ]]; then ping ""; else ping "$rc"; fi
+  return "$rc"
+}
+
+case "${1:-}" in
+  init)         restic init ;;
+  backup)       run backup ;;
+  maint)        run maint ;;
+  restore-test) restore_test ;;
+  snapshots)    restic snapshots --host "$INSTALL_ID" ;;
+  *) echo "usage: rbackup-host init|backup|maint|restore-test|snapshots" >&2; exit 2 ;;
+esac
