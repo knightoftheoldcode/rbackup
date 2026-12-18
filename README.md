@@ -1,4 +1,17 @@
-# rbackup
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/kotoc-mark.svg">
+    <img src=".github/assets/kotoc-mark-light.svg" alt="Knight of the Old Code: a heater shield holding a terminal prompt" width="64">
+  </picture>
+</p>
+
+<h1 align="center">rbackup</h1>
+
+<p align="center">Hourly home directory backups to Backblaze B2, with restic and resticprofile.</p>
+
+<p align="center">A <a href="https://github.com/knightoftheoldcode">Knight of the Old Code</a> project · <a href="https://knightoftheoldcode.dev">knightoftheoldcode.dev</a></p>
+
+---
 
 Hourly home directory backups to Backblaze B2 with [restic](https://restic.net), scheduled and managed by [resticprofile](https://creativeprojects.github.io/resticprofile/). Works on macOS (launchd) and Linux (systemd); Windows is planned.
 
