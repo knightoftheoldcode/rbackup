@@ -13,6 +13,7 @@ set -euo pipefail
 CONF=/etc/rbackup-host/env
 EXCLUDES=/etc/rbackup-host/excludes
 STAGE=/var/backups/rbackup-host
+LOCK=/run/rbackup-host.lock
 [[ $EUID -eq 0 ]] || { echo "rbackup-host: run as root" >&2; exit 1; }
 [[ -r $CONF ]] || { echo "rbackup-host: missing $CONF" >&2; exit 1; }
 set -a
@@ -54,9 +55,11 @@ backup() {
   local rc=0
   local extra=()
   [[ -r $EXCLUDES ]] && extra=(--exclude-file "$EXCLUDES")
+  # --one-file-system keeps out anything mounted under /etc or /root (a
+  # share, an ISO); /etc/pve is its own FUSE mount, so it is named outright.
   restic backup --host "$INSTALL_ID" --tag host --exclude-caches \
-    --exclude /root/.cache "${extra[@]}" \
-    /etc /root "$STAGE" || rc=$?
+    --one-file-system --exclude /root/.cache "${extra[@]}" \
+    /etc /etc/pve /root "$STAGE" || rc=$?
   # Exit 3 means some files couldn't be read; the snapshot still exists.
   [[ $rc -eq 0 || $rc -eq 3 ]] || return "$rc"
 }
@@ -64,10 +67,14 @@ backup() {
 maint() {
   # Same retention as rbackup. With a no-delete B2 key, prune only hides
   # files; the bucket's 30-day lifecycle rule does the real removal.
+  # Each step runs even if an earlier one fails, so a broken prune never
+  # hides a broken repo; the first failure is the job's exit code.
+  local rc=0 step
   restic forget --host "$INSTALL_ID" --tag host --prune \
-    --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 100
-  restic check --read-data-subset=1G
-  restore_test
+    --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 100 || rc=$?
+  restic check --read-data-subset=1G || { step=$?; (( rc )) || rc=$step; }
+  restore_test || { step=$?; (( rc )) || rc=$step; }
+  return "$rc"
 }
 
 restore_test() {
@@ -83,7 +90,11 @@ restore_test() {
   echo "rbackup-host: restore test ok"
 }
 
-run() { # run <fn>: wrap a job in healthcheck pings
+run() { # run <fn>: one job at a time, wrapped in healthcheck pings
+  # The daily and weekly timers both catch up at boot (Persistent=true), and
+  # restic's prune lock would fail whichever came second, so they queue here.
+  exec 9> "$LOCK"
+  flock -w 7200 9 || { echo "rbackup-host: another job held $LOCK for 2h" >&2; ping 75; return 75; }
   ping start
   # Subshell, not "$1" || rc=$?: errexit is ignored inside an || list,
   # so a failed step would otherwise be skipped silently.
