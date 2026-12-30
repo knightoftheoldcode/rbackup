@@ -1,0 +1,10 @@
+[Unit]
+Description=rbackup host-mode forget, prune, check and restore test
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rbackup-host maint
+Nice=10
+IOSchedulingClass=idle
